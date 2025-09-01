@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Used Camera Tracker</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white p-8 rounded-xl shadow-lg w-full max-w-2xl">
+        <h1 class="text-3xl font-bold mb-6 text-center text-gray-800">중고 카메라 트래커</h1>
+        <p class="text-sm text-gray-500 text-center mb-8">원하는 카메라 모델을 검색하고, 새로운 매물 등록 시 알림을 받으세요.</p>
+
+        <!-- Search and Filter Section -->
+        <div class="mb-8">
+            <div class="flex flex-col sm:flex-row gap-4 mb-4">
+                <input id="cameraModelInput" type="text" placeholder="카메라 모델명 (예: Sony A7 IV)" class="flex-grow p-3 rounded-lg border-2 border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors">
+                <input id="maxPriceInput" type="number" placeholder="최대 가격 (원)" class="flex-grow p-3 rounded-lg border-2 border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors">
+            </div>
+            <div class="flex flex-col sm:flex-row gap-4">
+                <button id="searchButton" class="w-full sm:w-1/2 bg-blue-600 text-white p-3 rounded-lg font-semibold hover:bg-blue-700 transition-colors shadow-md">매물 검색</button>
+                <button id="addTrackerButton" class="w-full sm:w-1/2 bg-gray-600 text-white p-3 rounded-lg font-semibold hover:bg-gray-700 transition-colors shadow-md">트래커 추가</button>
+            </div>
+        </div>
+        
+        <!-- Price and Chart Section -->
+        <div id="priceInfoSection" class="mb-8 hidden">
+            <h2 class="text-xl font-semibold mb-4 text-gray-700">가격 정보 및 시세 차트</h2>
+            <div class="bg-gray-50 p-4 rounded-lg shadow-sm">
+                <p class="text-md text-gray-700">
+                    <span class="font-bold">공식 발매가:</span> <span id="releasePrice"></span>원
+                </p>
+                <div class="mt-4">
+                    <canvas id="priceChart"></canvas>
+                </div>
+            </div>
+        </div>
+
+        <!-- Search Results Section -->
+        <div id="searchResultsSection" class="mb-8 hidden">
+            <h2 class="text-xl font-semibold mb-4 text-gray-700">검색 결과</h2>
+            <div id="searchResultsList" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <!-- Search results will be dynamically added here -->
+            </div>
+        </div>
+
+        <!-- My Trackers Section -->
+        <div class="mb-8">
+            <h2 class="text-xl font-semibold mb-4 text-gray-700">나의 트래커 목록</h2>
+            <div id="trackerList" class="space-y-4">
+                <!-- Trackers will be dynamically added here -->
+            </div>
+        </div>
+
+        <!-- Real-time Listings Section -->
+        <div>
+            <h2 class="text-xl font-semibold mb-4 text-gray-700">실시간 알림</h2>
+            <div id="listingList" class="space-y-4">
+                <!-- Listings will be dynamically added here -->
+                <p id="noListingsMessage" class="text-center text-gray-500">새로운 게시물 대기 중...</p>
+            </div>
+        </div>
+
+        <!-- Modal for user details -->
+        <div id="modal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center p-4">
+            <div class="bg-white p-6 rounded-lg shadow-xl max-w-sm w-full">
+                <h3 class="text-lg font-bold mb-4">사용자 ID</h3>
+                <p id="userIdDisplay" class="break-words font-mono bg-gray-100 p-3 rounded-lg text-sm text-gray-700 select-all"></p>
+                <p class="text-sm text-gray-500 mt-2">이 ID는 다른 사용자와 트래커를 공유할 때 필요합니다.</p>
+                <div class="flex justify-end mt-4">
+                    <button id="closeModalButton" class="bg-gray-200 text-gray-800 p-2 rounded-lg hover:bg-gray-300 transition-colors">닫기</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, collection, addDoc, onSnapshot, deleteDoc, doc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+        let userId = null;
+
+        const cameraModelInput = document.getElementById('cameraModelInput');
+        const maxPriceInput = document.getElementById('maxPriceInput');
+        const addTrackerButton = document.getElementById('addTrackerButton');
+        const searchButton = document.getElementById('searchButton');
+        const trackerList = document.getElementById('trackerList');
+        const listingList = document.getElementById('listingList');
+        const noListingsMessage = document.getElementById('noListingsMessage');
+        const modal = document.getElementById('modal');
+        const userIdDisplay = document.getElementById('userIdDisplay');
+        const closeModalButton = document.getElementById('closeModalButton');
+        const priceInfoSection = document.getElementById('priceInfoSection');
+        const searchResultsSection = document.getElementById('searchResultsSection');
+        const searchResultsList = document.getElementById('searchResultsList');
+        const releasePriceEl = document.getElementById('releasePrice');
+        const priceChartCanvas = document.getElementById('priceChart');
+        let priceChart = null;
+
+        // Function to sign in and set up listeners
+        async function setupApp() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                userId = auth.currentUser.uid;
+                userIdDisplay.textContent = userId;
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+
+                console.log(`User signed in with UID: ${userId}`);
+                setupListeners();
+            } catch (error) {
+                console.error("Firebase authentication error: ", error);
+            }
+        }
+
+        closeModalButton.addEventListener('click', () => {
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        });
+
+        // Function to set up real-time listeners for trackers and listings
+        function setupListeners() {
+            if (!userId) {
+                console.error("User not authenticated.");
+                return;
+            }
+
+            // Real-time listener for trackers
+            const trackerRef = collection(db, 'artifacts', appId, 'users', userId, 'trackers');
+            onSnapshot(trackerRef, (snapshot) => {
+                trackerList.innerHTML = ''; // Clear the list
+                snapshot.forEach((doc) => {
+                    const data = doc.data();
+                    const trackerId = doc.id;
+                    createTrackerElement(data, trackerId);
+                });
+            }, (error) => {
+                console.error("Error listening to trackers: ", error);
+            });
+
+            // Real-time listener for listings
+            const listingRef = collection(db, 'artifacts', appId, 'public', 'data', 'listings');
+            onSnapshot(listingRef, async (listingSnapshot) => {
+                // Fetch all user trackers first to avoid Firestore query issues
+                const trackerSnapshot = await getDocs(collection(db, 'artifacts', appId, 'users', userId, 'trackers'));
+                const trackers = trackerSnapshot.docs.map(doc => doc.data());
+
+                listingList.innerHTML = ''; // Clear the listing list before adding new ones
+                let hasListings = false;
+
+                listingSnapshot.forEach((listingDoc) => {
+                    const listingData = listingDoc.data();
+                    
+                    // Client-side filtering to find a matching tracker
+                    const isMatch = trackers.some(tracker => {
+                        return listingData.model.toLowerCase() === tracker.model.toLowerCase() && listingData.price <= tracker.maxPrice;
+                    });
+                    
+                    if (isMatch) {
+                        hasListings = true;
+                        createTrackerListingElement(listingData, listingDoc.id); // Pass the document ID
+                    }
+                });
+
+                noListingsMessage.classList.toggle('hidden', hasListings);
+            }, (error) => {
+                console.error("Error listening to listings: ", error);
+            });
+        }
+
+        // Helper function to create a tracker element
+        function createTrackerElement(tracker, trackerId) {
+            const trackerDiv = document.createElement('div');
+            trackerDiv.className = 'flex items-center justify-between p-4 bg-gray-50 rounded-lg shadow-sm';
+            trackerDiv.innerHTML = `
+                <div>
+                    <p class="font-semibold text-gray-800">${tracker.model}</p>
+                    <p class="text-sm text-gray-500">최대 가격: ${tracker.maxPrice.toLocaleString()}원</p>
+                </div>
+                <button class="delete-button text-red-500 hover:text-red-700 transition-colors" data-id="${trackerId}">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M9 2a1 1 0 00-.894.553L7.382 4H4a1 1 0 000 2v10a2 2 0 002 2h8a2 2 0 002-2V6a1 1 0 100-2h-3.382l-.724-1.447A1 1 0 0011 2H9zM7 8a1 1 0 012 0v6a1 1 0 11-2 0V8zm6 0a1 1 0 012 0v6a1 1 0 11-2 0V8z" clip-rule="evenodd" />
+                    </svg>
+                </button>
+            `;
+            trackerList.appendChild(trackerDiv);
+
+            // Add event listener for the delete button
+            trackerDiv.querySelector('.delete-button').addEventListener('click', async () => {
+                try {
+                    await deleteDoc(doc(db, 'artifacts', appId, 'users', userId, 'trackers', trackerId));
+                } catch (error) {
+                    console.error("Error deleting tracker: ", error);
+                }
+            });
+        }
+
+        // Helper function to create a listing element for tracker alerts
+        function createTrackerListingElement(listing, listingId) {
+            const isSoldOut = listing.status === 'sold_out';
+            const listingDiv = document.createElement('div');
+            listingDiv.className = `p-4 rounded-lg shadow-sm border-2 ${isSoldOut ? 'bg-gray-100 border-gray-200' : 'bg-green-50 border-green-200'}`;
+            
+            const statusText = isSoldOut ? '판매완료' : '판매중';
+            const statusColor = isSoldOut ? 'text-gray-500' : 'text-green-600';
+
+            listingDiv.innerHTML = `
+                <div class="flex items-center justify-between mb-2">
+                    <p class="font-semibold text-gray-800">${listing.model}</p>
+                    <span class="text-sm font-bold ${statusColor}">${statusText}</span>
+                </div>
+                <div class="flex items-center justify-between">
+                    <p class="text-xl font-bold ${isSoldOut ? 'text-gray-700' : 'text-green-700'}">${listing.price.toLocaleString()}원</p>
+                    <p class="text-xs text-gray-400">게시물 ID: ${listingId}</p>
+                </div>
+                ${!isSoldOut ? `<button class="sold-button mt-4 w-full bg-gray-200 text-gray-800 p-2 rounded-lg font-semibold hover:bg-gray-300 transition-colors" data-id="${listingId}">판매완료 처리</button>` : ''}
+            `;
+            listingList.insertBefore(listingDiv, listingList.firstChild);
+
+            // Add event listener for the 'sold out' button if it exists
+            const soldButton = listingDiv.querySelector('.sold-button');
+            if (soldButton) {
+                soldButton.addEventListener('click', async () => {
+                    try {
+                        const listingRef = doc(db, 'artifacts', appId, 'public', 'data', 'listings', listingId);
+                        await updateDoc(listingRef, { status: 'sold_out' });
+                    } catch (error) {
+                        console.error("Error updating listing status: ", error);
+                    }
+                });
+            }
+        }
+
+        // Function to create and display search result cards
+        function createSearchResultElement(listing, isBestDeal) {
+            const card = document.createElement('div');
+            card.className = `bg-gray-50 rounded-lg shadow-md overflow-hidden transition-transform transform hover:scale-105 ${isBestDeal ? 'border-2 border-yellow-400' : ''}`;
+            
+            // Dummy image URLs for the carousel
+            const imageCount = 4;
+            const imageUrls = Array.from({length: imageCount}, (_, i) => `https://placehold.co/400x300/e5e7eb/4b5563?text=Camera+${i+1}`);
+            let currentImageIndex = 0;
+
+            const updateImage = (imgEl) => {
+                imgEl.src = imageUrls[currentImageIndex];
+            };
+
+            const statusClass = listing.status === 'sold_out' ? 'bg-gray-400 text-gray-700' : 'bg-green-500 text-white';
+            const statusText = listing.status === 'sold_out' ? '판매완료' : '판매중';
+
+            card.innerHTML = `
+                <div class="relative w-full h-48 bg-gray-200">
+                    <img src="${imageUrls[0]}" alt="${listing.model}" class="w-full h-full object-cover listing-image">
+                    <button class="absolute left-2 top-1/2 -translate-y-1/2 bg-white bg-opacity-50 p-1 rounded-full text-gray-800 hover:bg-opacity-80 transition-opacity carousel-prev-btn">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+                        </svg>
+                    </button>
+                    <button class="absolute right-2 top-1/2 -translate-y-1/2 bg-white bg-opacity-50 p-1 rounded-full text-gray-800 hover:bg-opacity-80 transition-opacity carousel-next-btn">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                        </svg>
+                    </button>
+                    ${isBestDeal ? `<span class="absolute top-2 left-2 bg-yellow-400 text-gray-800 text-xs font-bold px-2 py-1 rounded-full shadow-lg">최저가</span>` : ''}
+                    <span class="absolute bottom-2 right-2 text-xs font-bold px-2 py-1 rounded-full shadow-lg ${statusClass}">${statusText}</span>
+                </div>
+                <div class="p-4">
+                    <h3 class="font-bold text-gray-800">${listing.model}</h3>
+                    <p class="text-xl font-bold text-blue-600 mt-1">${listing.price.toLocaleString()}원</p>
+                    <p class="text-sm text-gray-500 mt-1">판매처: ${listing.platform}</p>
+                    <a href="${listing.link}" target="_blank" class="block mt-4 w-full text-center bg-blue-600 text-white p-2 rounded-lg font-semibold hover:bg-blue-700 transition-colors">바로가기</a>
+                </div>
+            `;
+            searchResultsList.appendChild(card);
+
+            const prevBtn = card.querySelector('.carousel-prev-btn');
+            const nextBtn = card.querySelector('.carousel-next-btn');
+            const imageEl = card.querySelector('.listing-image');
+
+            prevBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                currentImageIndex = (currentImageIndex - 1 + imageCount) % imageCount;
+                updateImage(imageEl);
+            });
+
+            nextBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                currentImageIndex = (currentImageIndex + 1) % imageCount;
+                updateImage(imageEl);
+            });
+        }
+
+        // Function to simulate fetching price data and displaying the chart
+        function fetchAndDisplayPriceData(model, maxPrice, searchPrices) {
+            priceInfoSection.classList.remove('hidden');
+            
+            const releasePrice = maxPrice + Math.floor(Math.random() * (maxPrice * 0.4)) + 50000;
+            const historicalData = [];
+            const labels = ["6개월 전", "5개월 전", "4개월 전", "3개월 전", "2개월 전", "1개월 전"];
+            let currentPrice = releasePrice;
+            labels.forEach(() => {
+                currentPrice = currentPrice - Math.floor(Math.random() * (releasePrice * 0.05));
+                historicalData.push(currentPrice);
+            });
+
+            releasePriceEl.textContent = releasePrice.toLocaleString();
+            
+            if (priceChart) {
+                priceChart.destroy();
+            }
+
+            const data = {
+                labels: labels,
+                datasets: [{
+                    label: '중고 시세',
+                    data: historicalData,
+                    borderColor: 'rgb(59, 130, 246)',
+                    backgroundColor: 'rgba(59, 130, 246, 0.2)',
+                    tension: 0.1,
+                    fill: true
+                }]
+            };
+
+            if (searchPrices && searchPrices.length > 0) {
+                const minPrice = Math.min(...searchPrices);
+                const maxCurrentPrice = Math.max(...searchPrices);
+                data.datasets.push({
+                    label: '최저가',
+                    data: [minPrice, minPrice, minPrice, minPrice, minPrice, minPrice],
+                    borderColor: 'rgb(251, 191, 36)',
+                    borderDash: [5, 5],
+                    pointRadius: 0,
+                    pointHoverRadius: 0,
+                    fill: false,
+                    tension: 0
+                });
+                data.datasets.push({
+                    label: '최고가',
+                    data: [maxCurrentPrice, maxCurrentPrice, maxCurrentPrice, maxCurrentPrice, maxCurrentPrice, maxCurrentPrice],
+                    borderColor: 'rgb(248, 113, 113)',
+                    borderDash: [5, 5],
+                    pointRadius: 0,
+                    pointHoverRadius: 0,
+                    fill: false,
+                    tension: 0
+                });
+            }
+
+            priceChart = new Chart(priceChartCanvas, {
+                type: 'line',
+                data: data,
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: {
+                            display: false,
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    return `가격: ${context.raw.toLocaleString()}원`;
+                                }
+                            }
+                        }
+                    },
+                    scales: {
+                        y: {
+                            beginAtZero: false,
+                            ticks: {
+                                callback: function(value) {
+                                    return value.toLocaleString() + '원';
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // Add a new tracker
+        addTrackerButton.addEventListener('click', async () => {
+            const model = cameraModelInput.value.trim();
+            const maxPrice = parseInt(maxPriceInput.value.trim());
+
+            if (model === '' || isNaN(maxPrice) || maxPrice <= 0) {
+                alert('카메라 모델과 유효한 최대 가격을 입력해주세요.');
+                return;
+            }
+
+            try {
+                // Add the tracker to the user's private collection
+                const newTrackerRef = await addDoc(collection(db, 'artifacts', appId, 'users', userId, 'trackers'), {
+                    model: model,
+                    maxPrice: maxPrice,
+                    createdAt: new Date()
+                });
+
+                // For demonstration, let's also simulate a public listing
+                // In a real app, this would be done by a backend service
+                await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'listings'), {
+                    model: model,
+                    price: maxPrice - Math.floor(Math.random() * (maxPrice * 0.2)),
+                    createdAt: new Date(),
+                    status: 'for_sale'
+                });
+                
+                // Reset inputs and hide search results
+                cameraModelInput.value = '';
+                maxPriceInput.value = '';
+                searchResultsSection.classList.add('hidden');
+            } catch (e) {
+                console.error("Error adding document: ", e);
+            }
+        });
+
+        // Search for listings
+        searchButton.addEventListener('click', () => {
+            const model = cameraModelInput.value.trim();
+            if (model === '') {
+                alert('검색할 카메라 모델을 입력해주세요.');
+                return;
+            }
+
+            searchResultsSection.classList.remove('hidden');
+            searchResultsList.innerHTML = ''; // Clear previous results
+
+            const platforms = ["당근마켓", "번개장터", "중고나라", "헬로마켓"];
+            const listings = [];
+            const basePrice = maxPriceInput.value.trim() ? parseInt(maxPriceInput.value.trim()) : 1500000;
+            const searchPrices = [];
+
+            for (let i = 0; i < 15; i++) {
+                const price = Math.max(100000, basePrice - Math.floor(Math.random() * (basePrice * 0.4)));
+                const randomPlatform = platforms[Math.floor(Math.random() * platforms.length)];
+                const randomStatus = Math.random() > 0.8 ? 'sold_out' : 'for_sale';
+                listings.push({
+                    model: model,
+                    price: price,
+                    platform: randomPlatform,
+                    status: randomStatus,
+                    link: `#` // Dummy link
+                });
+                searchPrices.push(price);
+            }
+
+            listings.sort((a, b) => a.price - b.price);
+
+            listings.forEach((listing, index) => {
+                const isBestDeal = index === 0 && listing.status === 'for_sale';
+                createSearchResultElement(listing, isBestDeal);
+            });
+            
+            fetchAndDisplayPriceData(model, basePrice, searchPrices);
+        });
+
+        // Initial setup
+        setupApp();
+
+    </script>
+</body>
+</html>
